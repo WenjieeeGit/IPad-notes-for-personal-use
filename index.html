@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Notes</title><link rel="manifest" href="manifest.json">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;font-family:-apple-system,sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{position:fixed;inset:0;touch-action:none;background:#fff}
+#bar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;width:max-content;max-width:95vw;background:#eef0f3;border:1px solid #c9ced6;border-radius:14px;padding:8px;z-index:2}
+button{font:15px -apple-system,sans-serif;min-width:38px;height:38px;border:0;border-radius:9px;background:#fff;color:#000}
+button.on{outline:3px solid #475569}
+.c{border-radius:50%;width:34px;min-width:34px;height:34px}
+textarea{position:fixed;display:none;border:1px dashed #888;background:transparent;color:#000;padding:0;margin:0;outline:0;resize:none;overflow:hidden;line-height:1.25;white-space:pre;font-family:-apple-system,sans-serif;-webkit-user-select:text;user-select:text;z-index:1}
+#tabs{position:fixed;top:0;left:0;right:0;display:flex;gap:4px;overflow-x:auto;padding:calc(6px + env(safe-area-inset-top)) 8px 6px;background:#eef0f3;border-bottom:1px solid #c9ced6;z-index:2}
+#tabs button{white-space:nowrap;flex:none;padding:0 12px}#tabs .x{margin-left:-4px}
+dialog{border:1px solid #c9ced6;border-radius:14px;width:min(420px,85vw);max-height:70vh}
+.row{display:flex;gap:6px;margin:8px 0}.row button{background:#eef0f3}.row .n{flex:1;text-align:left;padding:0 10px}
+</style></head><body>
+<div id="tabs"></div><dialog id="dlg"></dialog><canvas id="cv"></canvas><textarea id="ta" wrap="off"></textarea>
+<div id="bar">
+<button class="c on" data-c="#000000" style="background:#000" aria-label="Black"></button>
+<button class="c" data-c="#d92121" style="background:#d92121" aria-label="Red"></button>
+<button class="c" data-c="#1757d6" style="background:#1757d6" aria-label="Blue"></button>
+<button class="c" data-c="#14883e" style="background:#14883e" aria-label="Green"></button>
+<button id="er">Eraser</button>
+<input id="size" type="range" min="1" max="30" value="3" aria-label="Line thickness">
+<label>Text <input id="ts" type="range" min="12" max="96" value="28"></label>
+<button id="finger">Finger draws</button>
+<button id="grid">Grid</button><button id="undo">Undo</button><button id="copy">Copy</button><button id="paste">Paste</button><button id="del">Delete</button><button id="done">Done</button>
+</div>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),x=cv.getContext('2d'),ta=$('ta');
+let items=[],hist=[],clip=[],sel=[],box=null,cam={x:0,y:0,z:1},color='#000000',erasing=false,finger=false;
+let act=null,timer,lastTap=null,edit=null,touches=new Map(),db;
+
+// storage: one record per canvas, plus which tabs are open
+let docs=new Map(),open=[],cur=null,grid=false,hists=new Map();
+const rq=indexedDB.open('notes',1);
+rq.onupgradeneeded=()=>rq.result.createObjectStore('s');
+rq.onsuccess=()=>{db=rq.result;const t=db.transaction('s'),st=t.objectStore('s'),k=st.getAllKeys(),v=st.getAll();
+  t.oncomplete=()=>{const all=new Map(k.result.map((key,i)=>[key,v.result[i]]));
+    for(const[key,val]of all)if(String(key).startsWith('d:'))docs.set(val.id,val);
+    const m=all.get('meta');if(m){open=m.open.filter(i=>docs.has(i));cur=m.cur;grid=m.grid}
+    const old=all.get('doc');if(old&&!docs.size){const d=make(old);put(d,'d:'+d.id);open=[d.id]}
+    $('grid').classList.toggle('on',grid);
+    if(!open.length)newDoc();else show(open.includes(cur)?cur:open[0])}};
+const put=(v,k)=>db.transaction('s','readwrite').objectStore('s').put(v,k);
+function make(data){const id=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  let n=1;while([...docs.values()].some(d=>d.name==='Canvas '+n))n++;
+  const d={id,name:'Canvas '+n,items:[],cam:{x:0,y:0,z:1},...data};docs.set(id,d);return d}
+const store=d=>{if(!d.temp)put(d,'d:'+d.id)};
+const meta=()=>put({open,cur,grid},'meta');
+function save(){const d=docs.get(cur);if(!db||!d)return;d.items=items;d.cam=cam;store(d)}
+function leave(){finish();clearSel();save()}
+function show(id){cur=id;const d=docs.get(id);items=d.items;cam=d.cam;if(!hists.has(id))hists.set(id,[]);hist=hists.get(id);
+  if(!open.includes(id))open.push(id);clearSel();meta();tabs();draw()}
+function go(id){if(id===cur)return;leave();show(id)}
+function newDoc(){leave();const d=make();put(d,'d:'+d.id);show(d.id)}
+function free(base){let n=1;while([...docs.values()].some(d=>d.name===base+' '+n))n++;return base+' '+n}
+function newTemp(){leave();show(make({temp:true,name:free('Temp')}).id)}
+function keep(){finish();const d=docs.get(cur);delete d.temp;if(/^Temp \d+$/.test(d.name))d.name=free('Canvas');save();meta();tabs()}
+function closeTab(id){leave();if(docs.get(id).temp){docs.delete(id);hists.delete(id)}const i=open.indexOf(id);open.splice(i,1);
+  if(!open.length)newDoc();else show(id===cur?open[Math.min(i,open.length-1)]:cur)}
+function button(parent,label,fn,cls=''){const b=document.createElement('button');b.textContent=label;b.className=cls;b.onclick=fn;parent.append(b);return b}
+function rename(id){const d=docs.get(id),n=prompt('Canvas name',d.name);if(n&&n.trim()){d.name=n.trim();store(d);tabs()}}
+function tabs(){const t=$('tabs');t.textContent='';
+  for(const id of open){button(t,docs.get(id).name,()=>id===cur?rename(id):go(id),id===cur?'on':'').style.fontStyle=docs.get(id).temp?'italic':'';button(t,'✕',()=>closeTab(id),'x').ariaLabel='Close tab'}
+  button(t,'+ New',newDoc);button(t,'+ Temp',newTemp);if(docs.get(cur).temp)button(t,'Save this canvas',keep);button(t,'Open',library)}
+function library(){const g=$('dlg');g.textContent='';button(g,'Close',()=>g.close());
+  for(const d of [...docs.values()].filter(d=>!d.temp).reverse()){const r=document.createElement('div');r.className='row';g.append(r);
+    button(r,d.name,()=>{g.close();go(d.id)},'n');
+    button(r,'Delete',()=>{if(!confirm('Delete "'+d.name+'" permanently?'))return;
+      finish();docs.delete(d.id);hists.delete(d.id);db.transaction('s','readwrite').objectStore('s').delete('d:'+d.id);
+      open=open.filter(i=>i!==d.id);
+      if(d.id===cur){cur=null;open.length?show(open[0]):newDoc()}else{meta();tabs()}
+      library()})}
+  if(!g.open)g.showModal()}
+$('grid').onclick=()=>{grid=!grid;$('grid').classList.toggle('on',grid);meta();draw()};
+const snap=()=>{hist.push(JSON.stringify(items));if(hist.length>60)hist.shift()};
+
+function resize(){const d=devicePixelRatio;cv.width=innerWidth*d;cv.height=innerHeight*d;cv.style.width=innerWidth+'px';cv.style.height=innerHeight+'px';draw()}
+function bounds(o){
+  if(o.text!=null){x.font=o.s+'px -apple-system,sans-serif';const l=o.text.split('\n');return[o.x,o.y,o.x+Math.max(...l.map(t=>x.measureText(t).width)),o.y+l.length*o.s*1.25]}
+  const a=o.p.map(p=>p[0]),b=o.p.map(p=>p[1]);return[Math.min(...a),Math.min(...b),Math.max(...a),Math.max(...b)]}
+function draw(){
+  const d=devicePixelRatio;x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,cv.width,cv.height);
+  x.setTransform(d*cam.z,0,0,d*cam.z,d*cam.x,d*cam.y);x.lineCap=x.lineJoin='round';
+  if(grid){const g=40,l=-cam.x/cam.z,t=-cam.y/cam.z,r=l+innerWidth/cam.z,b=t+innerHeight/cam.z;
+    x.strokeStyle='#dde2ea';x.lineWidth=1/cam.z;x.beginPath();
+    for(let i=Math.floor(l/g)*g;i<r;i+=g){x.moveTo(i,t);x.lineTo(i,b)}
+    for(let j=Math.floor(t/g)*g;j<b;j+=g){x.moveTo(l,j);x.lineTo(r,j)}x.stroke()}
+  for(const o of items){
+    if(o===edit)continue;
+    if(o.text!=null){x.font=o.s+'px -apple-system,sans-serif';x.textBaseline='middle';x.fillStyle='#000';o.text.split('\n').forEach((t,i)=>x.fillText(t,o.x,o.y+(i+.5)*o.s*1.25));continue}
+    x.strokeStyle=o.c;x.lineWidth=o.w;x.beginPath();x.moveTo(...o.p[0]);for(const p of o.p)x.lineTo(...p);x.stroke()}
+  x.lineWidth=1.5/cam.z;x.setLineDash([6/cam.z,4/cam.z]);x.strokeStyle='#475569';
+  if(box)x.strokeRect(box[0],box[1],box[2]-box[0],box[3]-box[1]);x.setLineDash([])}
+const world=e=>[(e.clientX-cam.x)/cam.z,(e.clientY-cam.y)/cam.z];
+const inside=(p,b)=>b&&p[0]>=b[0]&&p[0]<=b[2]&&p[1]>=b[1]&&p[1]<=b[3];
+
+// points every few units, so erasing and cutting are precise
+function addPoint(s,p){const q=s.p[s.p.length-1],n=Math.ceil(Math.hypot(p[0]-q[0],p[1]-q[1])/3);for(let i=1;i<=n;i++)s.p.push([q[0]+(p[0]-q[0])*i/n,q[1]+(p[1]-q[1])*i/n])}
+// split strokes by a test; returns the parts that match
+function cut(test){const all=[],hit=[];
+  for(const o of items){
+    if(o.text!=null){all.push(o);const b=bounds(o);if(test([(b[0]+b[2])/2,(b[1]+b[3])/2],o,b))hit.push(o);continue}
+    let run=[],was;const flush=()=>{if(run.length){const n={...o,p:run};all.push(n);if(was)hit.push(n)}};
+    for(const p of o.p){const h=test(p,o);if(h!==was){flush();run=[];was=h}run.push(p)}flush()}
+  items=all;return hit}
+function erase(p){const r=+$('size').value*2+6;
+  const gone=new Set(cut((q,o)=>o.text==null&&Math.hypot(q[0]-p[0],q[1]-p[1])<r/cam.z));
+  items=items.filter(o=>!gone.has(o))}
+function clearSel(){sel=[];box=null}
+
+// text mode
+function place(){const s=edit.s*cam.z;Object.assign(ta.style,{display:'block',left:edit.x*cam.z+cam.x+'px',top:edit.y*cam.z+cam.y+'px',fontSize:s+'px'});
+  const l=ta.value.split('\n');ta.style.height=l.length*s*1.25+'px';x.font=s+'px -apple-system,sans-serif';ta.style.width=Math.max(60,...l.map(t=>x.measureText(t).width+s))+'px'}
+function startText(p){finish();clearSel();snap();
+  edit=items.find(o=>o.text!=null&&inside(p,bounds(o)));
+  if(!edit){edit={text:'',x:p[0],y:p[1]-(+$('ts').value)*.6,s:+$('ts').value};items.push(edit)}
+  $('ts').value=edit.s;ta.value=edit.text;place();draw();ta.focus()}
+function finish(){if(!edit)return;edit.text=ta.value;if(!edit.text.trim())items=items.filter(o=>o!==edit);edit=null;ta.style.display='none';ta.blur();draw();save()}
+ta.oninput=()=>{edit.text=ta.value;place()};
+ta.onkeydown=e=>{if(e.key==='Escape')finish()};
+
+cv.onpointerdown=e=>{
+  e.preventDefault();cv.setPointerCapture(e.pointerId);
+  if(e.pointerType==='touch'){touches.set(e.pointerId,[e.clientX,e.clientY]);if(touches.size>1){cancel();return}}
+  const p=world(e),now=Date.now();
+  if(edit){finish();return}
+  if(lastTap&&now-lastTap.t<350&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<30){
+    if(lastTap.dot){items=items.filter(o=>o!==lastTap.dot);hist.pop()}
+    lastTap=null;act=null;startText(p);return}
+  act={id:e.pointerId,x:e.clientX,y:e.clientY,p,t:now,moved:false};
+  if(inside(p,box)){act.type='move';snap();return}
+  clearSel();
+  if(e.pointerType==='touch'&&!finger)act.type='pan';
+  else{act.type=erasing?'erase':'draw';snap();
+    if(erasing)erase(p);else{act.s={c:color,w:+$('size').value,p:[p]};items.push(act.s)}}
+  timer=setTimeout(()=>{if(!act||act.moved)return;
+    if(act.type!=='pan')items=JSON.parse(hist.pop());
+    act.type='select';box=[...act.p,...act.p];draw()},800);
+  draw()};
+cv.onpointermove=e=>{
+  if(touches.has(e.pointerId)){
+    const old=[...touches.values()];touches.set(e.pointerId,[e.clientX,e.clientY]);
+    if(old.length===2){const n=[...touches.values()],mid=a=>[(a[0][0]+a[1][0])/2,(a[0][1]+a[1][1])/2],len=a=>Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);
+      const a=mid(old),b=mid(n),z=Math.min(4,Math.max(.25,cam.z*len(n)/(len(old)||1))),k=z/cam.z;
+      cam={z,x:b[0]-(a[0]-cam.x)*k,y:b[1]-(a[1]-cam.y)*k};draw();return}}
+  if(!act||e.pointerId!==act.id)return;
+  if(!act.moved&&Math.hypot(e.clientX-act.x,e.clientY-act.y)>8){act.moved=true;clearTimeout(timer)}
+  const p=world(e),dx=p[0]-act.p[0],dy=p[1]-act.p[1];
+  if(act.type==='draw')for(const c of e.getCoalescedEvents?.().length?e.getCoalescedEvents():[e])addPoint(act.s,world(c));
+  else if(act.type==='erase')erase(p);
+  else if(act.type==='pan'){cam.x+=e.clientX-act.x;cam.y+=e.clientY-act.y;act.x=e.clientX;act.y=e.clientY;act.moved=true;clearTimeout(timer)}
+  else if(act.type==='select')box=[Math.min(act.p[0],p[0]),Math.min(act.p[1],p[1]),Math.max(act.p[0],p[0]),Math.max(act.p[1],p[1])];
+  else if(act.type==='move'){shift(sel,dx,dy);box=[box[0]+dx,box[1]+dy,box[2]+dx,box[3]+dy];act.p=p}
+  draw()};
+function shift(list,dx,dy){for(const o of list){if(o.text!=null){o.x+=dx;o.y+=dy}else o.p=o.p.map(p=>[p[0]+dx,p[1]+dy])}}
+function cancel(){clearTimeout(timer);if(act&&(act.type==='draw'||act.type==='erase'))items=JSON.parse(hist.pop());act=null;lastTap=null;draw()}
+cv.onpointerup=cv.onpointercancel=e=>{
+  touches.delete(e.pointerId);
+  if(!act||e.pointerId!==act.id){save();return}
+  clearTimeout(timer);
+  if(act.type==='select'){sel=cut(p=>inside(p,box));if(!sel.length)clearSel()}
+  lastTap=!act.moved&&Date.now()-act.t<300?{t:Date.now(),x:act.x,y:act.y,dot:act.s}:null;
+  act=null;draw();save()};
+addEventListener('wheel',e=>{cam.x-=e.deltaX;cam.y-=e.deltaY;draw();save()});
+
+function copy(){if(sel.length)clip=JSON.parse(JSON.stringify(sel))}
+function paste(){if(!clip.length)return;finish();snap();const n=JSON.parse(JSON.stringify(clip));
+  items.push(...n);const b=n.map(bounds),u=[Math.min(...b.map(a=>a[0])),Math.min(...b.map(a=>a[1])),Math.max(...b.map(a=>a[2])),Math.max(...b.map(a=>a[3]))];
+  const dx=(innerWidth/2-cam.x)/cam.z-(u[0]+u[2])/2,dy=(innerHeight/2-cam.y)/cam.z-(u[1]+u[3])/2;
+  shift(n,dx,dy);sel=n;box=[u[0]+dx,u[1]+dy,u[2]+dx,u[3]+dy];draw();save()}
+function del(){if(!sel.length)return;snap();const g=new Set(sel);items=items.filter(o=>!g.has(o));clearSel();draw();save()}
+function undo(){finish();if(!hist.length)return;items=JSON.parse(hist.pop());clearSel();draw();save()}
+$('copy').onclick=copy;$('paste').onclick=paste;$('del').onclick=del;$('undo').onclick=undo;$('done').onclick=()=>{finish();clearSel();draw()};
+document.querySelectorAll('.c').forEach(b=>b.onclick=()=>{color=b.dataset.c;erasing=false;mark(b)});
+$('er').onclick=()=>{erasing=true;mark($('er'))};
+function mark(b){document.querySelectorAll('.c,#er').forEach(e=>e.classList.toggle('on',e===b))}
+$('finger').onclick=()=>$('finger').classList.toggle('on',finger=!finger);
+$('ts').oninput=()=>{const s=+$('ts').value;if(edit){edit.s=s;place()}else{sel.forEach(o=>{if(o.text!=null)o.s=s});draw();save()}};
+addEventListener('keydown',e=>{if(edit||$('dlg').open)return;const k=e.key.toLowerCase(),m=e.metaKey||e.ctrlKey;
+  if(m&&k==='c')copy();else if(m&&k==='v')paste();else if(m&&k==='x'){copy();del()}else if(m&&k==='z')undo();
+  else if(k==='backspace'||k==='delete')del();else return;e.preventDefault()});
+addEventListener('resize',resize);addEventListener('pagehide',()=>{finish();save()});resize();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script></body></html>
