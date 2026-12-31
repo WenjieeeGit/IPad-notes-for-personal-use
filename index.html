@@ -17,7 +17,7 @@ textarea{position:fixed;display:none;border:1px dashed #888;background:transpare
 dialog{border:1px solid #c9ced6;border-radius:14px;width:min(420px,85vw);max-height:70vh}
 .row{display:flex;gap:6px;margin:8px 0}.row button{background:#eef0f3}.row .n{flex:1;text-align:left;padding:0 10px}
 </style></head><body>
-<div id="tabs"></div><dialog id="dlg"></dialog><canvas id="cv"></canvas><textarea id="ta" wrap="off"></textarea>
+<div id="tabs"></div><dialog id="dlg"></dialog><input id="file" type="file" hidden><canvas id="cv"></canvas><textarea id="ta" wrap="off"></textarea>
 <div id="bar">
 <button class="c on" data-c="#000000" style="background:#000" aria-label="Black"></button>
 <button class="c" data-c="#d92121" style="background:#d92121" aria-label="Red"></button>
@@ -66,7 +66,7 @@ function button(parent,label,fn,cls=''){const b=document.createElement('button')
 function rename(id){const d=docs.get(id),n=prompt('Canvas name',d.name);if(n&&n.trim()){d.name=n.trim();store(d);tabs()}}
 function tabs(){const t=$('tabs');t.textContent='';
   for(const id of open){button(t,docs.get(id).name,()=>id===cur?rename(id):go(id),id===cur?'on':'').style.fontStyle=docs.get(id).temp?'italic':'';button(t,'✕',()=>closeTab(id),'x').ariaLabel='Close tab'}
-  button(t,'+ New',newDoc);button(t,'+ Temp',newTemp);if(docs.get(cur).temp)button(t,'Save this canvas',keep);button(t,'Open',library)}
+  button(t,'+ New',newDoc);button(t,'+ Temp',newTemp);if(docs.get(cur).temp)button(t,'Save this canvas',keep);button(t,'Open',library);button(t,'Export file',exportFile);button(t,'Import file',()=>$('file').click())}
 function library(){const g=$('dlg');g.textContent='';button(g,'Close',()=>g.close());
   for(const d of [...docs.values()].filter(d=>!d.temp).reverse()){const r=document.createElement('div');r.className='row';g.append(r);
     button(r,d.name,()=>{g.close();go(d.id)},'n');
@@ -76,6 +76,16 @@ function library(){const g=$('dlg');g.textContent='';button(g,'Close',()=>g.clos
       if(d.id===cur){cur=null;open.length?show(open[0]):newDoc()}else{meta();tabs()}
       library()})}
   if(!g.open)g.showModal()}
+function exportFile(){finish();save();const d=docs.get(cur),name=(d.name.replace(/[\\/:*?"<>|]/g,'-')||'canvas')+'.json';
+  const f=new File([JSON.stringify({app:'notes',name:d.name,items:d.items,cam:d.cam})],name,{type:'text/plain'});
+  if(navigator.canShare?.({files:[f]})){navigator.share({files:[f]}).catch(e=>{if(e.name!=='AbortError')download(f)});return}
+  download(f)}
+function download(f){const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}
+const num=Number.isFinite,valid=o=>o&&(typeof o.text==='string'?num(o.x)&&num(o.y)&&num(o.s):num(o.w)&&typeof o.c==='string'&&Array.isArray(o.p)&&o.p.length&&o.p.every(p=>Array.isArray(p)&&num(p[0])&&num(p[1])));
+$('file').onchange=async()=>{const f=$('file').files[0];$('file').value='';if(!f)return;
+  try{const d=JSON.parse(await f.text());if(d.app!=='notes'||!Array.isArray(d.items)||!d.items.every(valid))throw 0;
+    leave();const c=d.cam,n=make({name:String(d.name||'Imported'),items:d.items,cam:c&&num(c.x)&&num(c.y)&&c.z>0?c:{x:0,y:0,z:1}});store(n);show(n.id)}
+  catch{alert('That file is not a canvas exported from this app.')}};
 $('grid').onclick=()=>{grid=!grid;$('grid').classList.toggle('on',grid);meta();draw()};
 const snap=()=>{hist.push(JSON.stringify(items));if(hist.length>60)hist.shift()};
 
